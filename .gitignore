@@ -1,0 +1,21 @@
+# audio generato: si rigenera con `make render` / `make song`
+renders/
+*.wav
+# i campioni delle voci si tengono (espeak-ng potrebbe cambiare pronuncia tra una versione e l'altra)
+!samples/*.wav
+!samples/*/
+!samples/*/*.wav
+
+# plugin compilati: si rigenerano con `make plugins`
+build/
+faust/*.lv2/
+
+# Python
+__pycache__/
+.venv/
+
+# sessioni DAW e loro backup
+ardour/**/interchange/
+*.bak
+*.pending
+faust/industrial_voice_samples.lib

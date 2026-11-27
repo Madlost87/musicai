@@ -1,0 +1,25 @@
+battuta,sezione,traccia,parametro,da,a
+1,intro,Kit+Voce,riverbero (CC91),normale,
+9,tease,Kit+Voce,riverbero (CC91),normale,
+17,main,Kit+Voce,riverbero (CC91),normale,
+33,synth in,Kit+Voce,riverbero (CC91),normale,
+33,synth in,Synth,cutoff Hz (inizio -> fine sezione),200,1750
+33,synth in,Synth,volume entrata (8 battute),35%,100%
+49,breakdown,Kit+Voce,riverbero (CC91),breakdown,
+49,breakdown,Synth,cutoff Hz (inizio -> fine sezione),1250,450
+55,build,Kit+Voce,riverbero (CC91),normale,
+55,build,Synth,cutoff Hz (inizio -> fine sezione),450,2000
+57,peak,Kit+Voce,riverbero (CC91),normale,
+57,peak,Synth,cutoff Hz (inizio -> fine sezione),2000,2000
+73,bridge,Kit+Voce,riverbero (CC91),normale,
+73,bridge,Synth,cutoff Hz (inizio -> fine sezione),600,1250
+81,main 2,Kit+Voce,riverbero (CC91),normale,
+81,main 2,Synth,cutoff Hz (inizio -> fine sezione),1250,2000
+97,breakdown 2,Kit+Voce,riverbero (CC91),breakdown,
+97,breakdown 2,Synth,cutoff Hz (inizio -> fine sezione),1500,350
+103,build 2,Kit+Voce,riverbero (CC91),normale,
+105,peak 2,Kit+Voce,riverbero (CC91),normale,
+105,peak 2,Synth,cutoff Hz (inizio -> fine sezione),2250,2250
+121,outro,Kit+Voce,riverbero (CC91),normale,
+121,outro,Synth,cutoff Hz (inizio -> fine sezione),1750,200
+128,end,Kit+Voce,riverbero (CC91),normale,

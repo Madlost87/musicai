@@ -1,0 +1,318 @@
+// industrial.lib — i suoni di sketches/industrial.py tradotti in Faust.
+// Ogni suono e' una funzione di (trig, tt):
+//   trig = 1 per un solo campione quando parte il colpo
+//   tt   = secondi passati dall'ultimo trig
+// I numeri sono quelli dello sketch: se cambi un suono li', cambialo anche qui.
+
+import("stdfaust.lib");
+
+// ---------------------------------------------------------------- utilita'
+// secondi dall'ultimo trigger
+since(trig) = loop ~ _ with { loop(prev) = select2(trig, prev + 1.0 / ma.SR, 0.0); };
+
+// 0 finche' la voce non e' mai stata suonata, poi 1 (evita un colpo all'avvio del plugin)
+armed(trig) = max(trig) ~ _;
+
+// inviluppo esponenziale: exp(-tt/tau)
+dec(tt, tau) = exp(0.0 - tt / tau);
+
+// sinusoide con fase azzerata a ogni colpo (attacco sempre uguale, come nello sketch)
+phase(trig, f) = loop ~ _ with { loop(p) = select2(trig, ma.frac(p + f / ma.SR), 0.0); };
+sinr(trig, f) = sin(2.0 * ma.PI * phase(trig, f));
+
+// lamiera: parziali inarmoniche pesate 1/sqrt(i+1)
+metal(trig, tt, base, rs, tau) = sum(i, ba.count(rs), sinr(trig, base * ba.take(i + 1, rs)) / sqrt(i + 1)) * dec(tt, tau);
+
+// rumore con valore efficace 1 come lo sketch (rng.standard_normal): no.noise e' uniforme in [-1, 1], cioe' 0.577
+noise = no.noise * sqrt(3.0);
+
+hp(n, f) = fi.highpass(n, f);
+lp(n, f) = fi.lowpass(n, f);
+bp(lo, hi) = hp(2, lo) : lp(2, hi);
+
+// legge di pan dello sketch: L = sqrt((1-p)/2), R = sqrt((1+p)/2)
+panL(p) = sqrt((1.0 - p) / 2.0);
+panR(p) = sqrt((1.0 + p) / 2.0);
+
+// tiene il suono pieno fino a len - 30 ms, poi dissolve a zero in 30 ms
+gatefade(tt, len) = max(0.0, min(1.0, (len - tt) / 0.03));
+
+// ---------------------------------------------------------------- suoni
+kick(trig, tt) = ma.tanh(3.5 * (body + click)) * 0.9
+with {
+    body = sinr(trig, 45.0 + 110.0 * dec(tt, 0.03)) * dec(tt, 0.17);
+    click = (noise : hp(2, 2500)) * dec(tt, 0.004) * 0.6;
+};
+
+tu(trig, tt) = ma.tanh(2.8 * (body + plate)) * 0.75
+with {
+    body = sinr(trig, 200.0 * (1.0 + 0.7 * dec(tt, 0.012))) * dec(tt, 0.07);
+    plate = metal(trig, tt, 196.0, (1, 1.47, 2.09, 2.76, 3.52), 0.06) * 0.45;
+};
+
+ki(trig, tt) = ma.tanh(2.2 * (0.6 * plate + 0.9 * hiss)) * 0.5
+with {
+    plate = metal(trig, tt, 2350.0, (1, 1.34, 1.79, 2.41, 2.93), 0.03);
+    hiss = (noise : hp(2, 5000)) * dec(tt, 0.012);
+};
+
+// bam senza gate (coda lunga): usato per il colpo finale
+bam(trig, tt) = ma.tanh(1.8 * (body + clang + thud)) : lp(2, 2200) : *(0.95)
+with {
+    body = sinr(trig, 38.0 + 120.0 * dec(tt, 0.045)) * dec(tt, 0.09);
+    clang = metal(trig, tt, 87.0, (1, 2.76, 5.40, 8.93), 0.08) * 0.4;
+    thud = (noise : bp(150, 1200)) * dec(tt, 0.035) * 0.35;
+};
+
+clank(trig, tt) = ma.tanh(2.0 * metal(trig, tt, 523.0, (1, 1.63, 2.38, 3.17), 0.05)) * 0.3;
+
+impact(tt) = (noise : hp(2, 3000)) * dec(tt, 0.5) * 0.35;
+
+hat(trig, tt, tau) = ((noise : hp(4, 7500)) + metal(trig, tt, 3100.0, (1, 1.41, 1.93), tau) * 0.2)
+                     * dec(tt, tau) * 0.35;
+
+shaker(tt) = (noise : hp(4, 4500) : lp(2, 11000)) * env * 0.3
+with { env = min(1.0, tt / 0.006) * exp(0.0 - max(0.0, tt - 0.006) / 0.03); };
+
+// riser di durata dur (secondi): sweep 150 -> 3000 Hz + fruscio, rampa quadratica
+riser(tt, dur) = ma.tanh(2.0 * (sweep + hiss)) * n * n * (tt < dur)
+with {
+    n = min(1.0, tt / dur);
+    sweep = os.osc(150.0 * pow(20.0, n)) * 0.15;
+    hiss = (noise : hp(2, 1500)) * 0.25;
+};
+
+// ---------------------------------------------------------------- voce del kit
+// Una voce: riconosce la nota, suona il colpo corrispondente (mappa in docs/note-map.md).
+// Uscite: dryL, dryR, mandata riverbero, cassa (per il rumble), impulso cassa (per il ducking).
+// Usata dal plugin industrial_kit.dsp e dai test (test_kit_oneshots.dsp).
+kitvoice(freq, gain, gate, bpm, mode) = dryL, dryR, send, kickBus, kickTrig
+with {
+    step = 60.0 / bpm / 4.0;                              // un sedicesimo in secondi
+    trig = gate > gate';
+    note = ba.sAndH(trig, int(ba.hz2midikey(freq) + 0.5));
+    g = ba.sAndH(trig, gain) * armed(trig);
+    tt = since(trig);
+    is(k) = note == k;
+    phraseSend = select2(mode > 0.5, 0.05, 0.3);
+
+    kickS  = kick(trig, tt) * is(36);
+    tuS    = tu(trig, tt) * is(37);
+    kiS    = ki(trig, tt) * is(38);
+    bamS   = bam(trig, tt) * gatefade(tt, 1.5 * step) * is(39);
+    clankS = clank(trig, tt) * is(40);
+    impS   = impact(tt) * is(41);
+    hatS   = hat(trig, tt, 0.018) * is(42);
+    shakS  = shaker(tt) * is(43);
+    riserS = riser(tt, 32.0 * step) * is(45);
+    ohatS  = hat(trig, tt, 0.09) * is(46);
+    droneS = drone(gate) * is(47);
+    bamLS  = bam(trig, tt) * is(51);
+
+    // suoni al centro: sqrt(1/2) per lato, come la legge di pan dello sketch
+    mid = kickS + bamS + clankS + impS + riserS + droneS + bamLS;
+    dryL = (mid * panL(0) + tuS * panL(-0.25) + kiS * panL(0.3) + hatS * panL(0.15)
+            + shakS * panL(0.4) + ohatS * panL(-0.1)) * g;
+    dryR = (mid * panR(0) + tuS * panR(-0.25) + kiS * panR(0.3) + hatS * panR(0.15)
+            + shakS * panR(0.4) + ohatS * panR(-0.1)) * g;
+    send = ((tuS + kiS + bamS) * phraseSend + ohatS * 0.1 + clankS * 0.2 + impS * 0.4
+            + riserS * 0.3 + droneS * 0.2 + bamLS * 0.6) * g;
+    kickBus = kickS * g;
+    kickTrig = trig * is(36);   // nello sketch ogni cassa vale 1 per il ducking, a prescindere dal volume
+};
+
+// drone: seghe scordate su Sol e La bemolle; suona finche' gate = 1
+// (nello sketch: livello 0.3 * 0.35, normalizzato sul massimo della battuta: in media 3.9, misurato)
+drone(gate) = ma.tanh(1.5 * saws / 3.9) * 0.105 * env
+with {
+    saws = (os.sawtooth(49.0) + os.sawtooth(49.4) + os.sawtooth(73.4)
+            + os.sawtooth(103.8) + os.sawtooth(104.3)) : lp(2, 450);
+    env = gate : si.smooth(ba.tau2pole(0.015));
+};
+
+// ---------------------------------------------------------------- effetti del kit
+// Riverbero + rumble sulla somma delle voci (vedi industrial_kit_fx.dsp).
+// Ingressi: L, R, mandata, cassa, impulsi cassa. Uscita: stereo.
+// Stanza dello sketch: coda di rumore che scende di 60 dB in ~2.5 s (riverbero) e ~3.5 s (rumble).
+kitfx(revReturn, revT60, rumLevel, rumT60, rumCut, rumDrive, duckDepth, duckRel, l, r, s, kb, kt) =
+    l + wetL + rumble, r + wetR + rumble
+with {
+    rev = re.zita_rev1_stereo(0, 200, 6000, revT60, revT60, 48000);
+    rumRev = re.zita_rev1_stereo(0, 100, 800, rumT60, rumT60, 48000);
+    wetL = (s, s) : rev : (_, !) : *(revReturn);
+    wetR = (s, s) : rev : (!, _) : *(revReturn);
+    // ducking: ogni impulso cassa riparte da 1 e scende con costante duckRel
+    duck = + ~ *(exp(0.0 - 1.0 / (duckRel * ma.SR)));
+    // polarita' invertita (*-1): nello sketch il rumble esce in controfase con la cassa e i bassi sommati
+    // restano asciutti; con zita in fase la somma sotto i 60 Hz cresceva di 2 dB (misurato con tools/lv2render)
+    rumble = (kb, kb) : rumRev : + : fi.lowpass(4, rumCut) : *(rumDrive) : ma.tanh : *(rumLevel)
+             : *(1.0 - duckDepth * min(1.0, duck(kt))) : *(-1.0);
+};
+
+// ---------------------------------------------------------------- synth (snd_synth nello sketch)
+// Una voce del basso sabbioso. cutoff in Hz, volume lineare (CC7).
+// Uscite: dryL, dryR, mandata riverbero (0.08), mandata delay (0.25): vanno in busfx (industrial_fx.dsp).
+synthvoice(freq, gain, gate, cutoff, volume) = dry * panL(0), dry * panR(0), dry * 0.08, dry * 0.25
+with {
+    trig = gate > gate';
+    off = gate' > gate;
+    tt = since(trig);
+    toff = since(off);
+    g = ba.sAndH(trig, gain) * armed(trig);
+    f = ba.sAndH(trig, freq);
+    // due seghe scordate (la seconda sfasata di 0.3) + quadra un'ottava sotto, fase azzerata a ogni nota
+    saw1 = 2.0 * phase(trig, f * 1.004) - 1.0;
+    saw2 = 2.0 * ma.frac(phase(trig, f * 0.996) + 0.3) - 1.0;
+    sq = select2(phase(trig, f / 2.0) < 0.5, -1.0, 1.0);
+    raw = 0.4 * saw1 + 0.4 * saw2 + 0.3 * sq;
+    // filtro a pizzico: per ~50 ms prevale la versione a cutoff doppio
+    pluck = dec(tt, 0.05);
+    x = (raw : lp(2, cutoff)) * (1.0 - pluck) + (raw : lp(2, min(cutoff * 2.0, 16000.0))) * pluck;
+    // sabbia: tiene un valore ogni 4 campioni a 44.1 kHz (stesso effetto a 48 kHz) e lo quantizza a 24 livelli
+    tick = floor(tt * 11025.0);
+    held = ba.sAndH(trig | (tick != tick'), x);
+    sand = 0.6 * x + 0.4 * rint(held * 24.0) / 24.0 + 0.025 * (noise : lp(2, 3000));
+    // inviluppo: attacco 3 ms, calo al 65%; dopo il rilascio resta pieno 30 ms e sfuma in altri 30 ms
+    att = min(1.0, tt / 0.003) * (0.65 + 0.35 * dec(tt, 0.08));
+    rel = select2(gate > 0.5, max(0.0, min(1.0, (0.06 - toff) / 0.03)), 1.0);
+    dry = ma.tanh(2.2 * sand * att * rel) : lp(2, 2500) : hp(2, 90) : *(0.7 * g * volume);
+};
+
+// ---------------------------------------------------------------- synth con le manopole (pacchetto 1.3)
+// Una voce: due oscillatori scordati (sega <-> quadra), due di unisono aperti in stereo, sub un'ottava sotto,
+// filtro passa-basso risonante (12 o 24 dB) con inviluppo, sabbia, saturazione, inviluppo d'ampiezza e scivolata.
+// Usata da industrial_synth2.dsp (polifonico: pad, lead, pluck...) e industrial_acid.dsp (monofonico: basso acido).
+// synthvoice qui sopra resta com'e': la usano le canzoni gia' fatte, che devono restare identiche.
+// Altezza: a ogni nota riparte dalla nota; se la voce cambia nota senza ripartire (note legate su un plugin a una
+// voce sola: l'architettura LV2 "ruba" la voce senza spegnere il gate) ci scivola sopra in `glide` secondi.
+// Uscite come synthvoice: L, R, mandata riverbero, mandata delay (vanno in busfx, industrial_fx.dsp).
+synthvoice2(freq, gain, gate, cutoff, volume, shape, detune, unison, width, sub, res, slope, fenv, fdec,
+            att, decay, sus, rel, sand, drive, tone, glide, accent, revSend, dlySend)
+    = outL, outR, (outL + outR) * 0.5 * revSend, (outL + outR) * 0.5 * dlySend
+with {
+    trig = gate > gate';
+    off = gate' > gate;
+    tt = since(trig);
+    toff = since(off);
+    g = ba.sAndH(trig, gain) * armed(trig);
+    acc = (g > 0.8) * accent;                            // accento: le note forti aprono di piu' filtro e volume
+    coef = select2(glide > 0.0005, 1.0, 1.0 - exp(-1.0 / (max(glide, 0.0005) * ma.SR)));
+    f = loop ~ _ with { loop(prev) = select2(trig, prev + (freq - prev) * coef, freq); };
+    osc(ratio, ph0) = (1.0 - shape) * (2.0 * p - 1.0) + shape * select2(p < 0.5, -1.0, 1.0)
+    with { p = ma.frac(phase(trig, f * ratio) + ph0); };
+    d = detune / 100.0;
+    core = 0.4 * osc(1.0 + d, 0.0) + 0.4 * osc(1.0 - d, 0.3)
+           + sub * select2(phase(trig, f / 2.0) < 0.5, -1.0, 1.0);
+    u1 = osc(1.0 + 2.5 * d, 0.55);
+    u2 = osc(1.0 - 2.5 * d, 0.8);
+    wa = 0.5 * (1.0 + width);
+    wb = 0.5 * (1.0 - width);
+    norm = 1.0 / (1.0 + 0.6 * unison);
+    inL = (core + 0.4 * unison * (wa * u1 + wb * u2)) * norm;
+    inR = (core + 0.4 * unison * (wb * u1 + wa * u2)) * norm;
+    // filtro: fenv ottave sopra il cutoff all'attacco, che scendono in fdec secondi
+    fc = min(cutoff * pow(2.0, (fenv + 2.0 * acc) * dec(tt, max(fdec, 0.005))), 18000.0);
+    filt(x) = select2(slope > 0.5, x : fi.resonlp(fc, 0.707 * (1.0 + 14.0 * res * res), 1.0),
+                      x : ve.moog_vcf_2bn(0.95 * res, fc));
+    // sabbia come in synthvoice: tiene un valore ogni 4 campioni a 44.1 kHz, lo quantizza a 24 livelli, un po' di fruscio
+    tick = floor(tt * 11025.0);
+    crush(x) = (1.0 - sand) * x + sand * rint(ba.sAndH(trig | (tick != tick'), x) * 24.0) / 24.0
+               + 0.0625 * sand * (noise : lp(2, 3000));
+    // ampiezza: attacco, decadimento fino al sostegno; dal rilascio scende a zero in rel secondi
+    amp = min(1.0, tt / max(att, 0.0005)) * (sus + (1.0 - sus) * dec(tt, max(decay, 0.001)))
+          * select2(gate > 0.5, max(0.0, 1.0 - toff / max(rel, 0.001)), 1.0) * (1.0 + 0.3 * acc);
+    chain(x) = ma.tanh(drive * crush(filt(x)) * amp) / ma.tanh(drive)
+               : lp(2, tone) : hp(2, 90) : *(0.7 * g * volume * panL(0));
+    outL = inL : chain;
+    outR = inR : chain;
+};
+
+// Le manopole (controlli LV2, alcune anche MIDI) e la voce: i valori di partenza li sceglie il plugin.
+// MIDI: CC74 cutoff (come il synth di oggi), CC7 volume, CC71 risonanza, CC73 attacco, CC72 rilascio.
+synth2ui(dShape, dDetune, dUnison, dWidth, dSub, dRes, dSlope, dFenv, dFdec, dAtt, dDecay, dSus, dRel, dSand,
+         dDrive, dTone, dGlide, dAccent, dRev, dDly)
+    = synthvoice2(freq, gain, gate, cutoff, volume, shape, detune, unison, width, sub, res, slope, fenv, fdec,
+                  att, decay, sus, rel, sand, drive, tone, glide, accent, rev, dly)
+with {
+    freq = hslider("freq", 440, 20, 20000, 0.01);
+    gain = hslider("gain", 0.5, 0, 1, 0.001);
+    gate = button("gate");
+    cutoffCC = hslider("[0] cutoff (CC74: 0 = 100 Hz, 127 = 8 kHz) [midi:ctrl 74]", 64, 0, 128, 1);
+    cutoff = 100.0 * pow(80.0, min(cutoffCC, 127) / 127.0) : si.smoo;
+    volume = hslider("[1] volume [midi:ctrl 7]", 1, 0, 1, 0.001);
+    shape = hslider("[2] forma [tooltip:0 dente di sega, 1 quadra]", dShape, 0, 1, 0.01);
+    detune = hslider("[3] stonatura [unit:%]", dDetune, 0, 3, 0.01);
+    unison = hslider("[4] unisono", dUnison, 0, 1, 0.01);
+    width = hslider("[5] larghezza", dWidth, 0, 1, 0.01);
+    sub = hslider("[6] sub", dSub, 0, 1, 0.01);
+    res = hslider("[7] risonanza [midi:ctrl 71]", dRes, 0, 1, 0.001) : si.smoo;
+    slope = hslider("[8] pendenza [tooltip:0 = 12 dB, 1 = 24 dB]", dSlope, 0, 1, 1);
+    fenv = hslider("[9] inviluppo filtro [unit:ottave]", dFenv, 0, 6, 0.01);
+    fdec = hslider("[10] decadimento filtro [unit:s]", dFdec, 0.005, 2, 0.001);
+    att = hslider("[11] attacco [unit:s] [midi:ctrl 73]", dAtt, 0.0005, 3, 0.0001);
+    decay = hslider("[12] decadimento [unit:s]", dDecay, 0.001, 5, 0.001);
+    sus = hslider("[13] sostegno", dSus, 0, 1, 0.01);
+    rel = hslider("[14] rilascio [unit:s] [midi:ctrl 72]", dRel, 0.001, 5, 0.001);
+    sand = hslider("[15] sabbia", dSand, 0, 1, 0.01);
+    drive = hslider("[16] spinta", dDrive, 0.3, 8, 0.01);
+    tone = hslider("[17] tono [unit:Hz]", dTone, 500, 16000, 1);
+    glide = hslider("[18] scivolata [unit:s]", dGlide, 0, 1, 0.001);
+    accent = hslider("[19] accento", dAccent, 0, 1, 0.01);
+    rev = hslider("[20] mandata riverbero", dRev, 0, 1, 0.001);
+    dly = hslider("[21] mandata delay", dDly, 0, 1, 0.001);
+};
+
+// ---------------------------------------------------------------- voce campionata (snd_voice nello sketch)
+// Campioni passati come argomenti (da una libreria generata, es. industrial_voice_samples.lib):
+//   starts, lens, norms = liste con un valore per parola; table = waveform con tutti i campioni a 44.1 kHz.
+// Nota 48 = prima parola, 49 = seconda, ... Suona il campione fino in fondo anche se la nota finisce prima.
+// mode (CC91): 0 = mandata 0.12, 1 = breakdown 0.35. Uscite come synthvoice (mandata delay a zero).
+voxvoice(starts, lens, norms, table, freq, gain, gate, mode) = dry * panL(0), dry * panR(0), dry * send, 0.0
+with {
+    trig = gate > gate';
+    note = ba.sAndH(trig, int(ba.hz2midikey(freq) + 0.5));
+    g = ba.sAndH(trig, gain) * armed(trig);
+    tt = since(trig);
+    nw = ba.count(starts);
+    k = max(0, min(nw - 1, note - 48));
+    pick(t) = sum(j, nw, (k == j) * ba.take(j + 1, t));
+    start = pick(starts);
+    len = pick(lens);
+    norm = pick(norms);
+    pos = tt * 44100.0;                    // posizione nel campione (i campioni sono a 44.1 kHz)
+    i0 = int(pos);
+    fr = pos - i0;
+    rd(i) = rdtable(table, int(start + max(0, min(len - 1, i))));
+    raw = (rd(i0) * (1.0 - fr) + rd(i0 + 1) * fr) * (pos < len);
+    // megafono 250-3500 Hz, saturazione, un po' di bitcrush (un valore ogni 3 campioni a 44.1 kHz, 16 livelli)
+    x = raw : hp(3, 250) : lp(3, 3500) : *(3.0) : ma.tanh;
+    tick = floor(tt * 14700.0);
+    held = ba.sAndH(trig | (tick != tick'), x);
+    crushed = 0.7 * x + 0.3 * rint(held * 16.0) / 16.0;
+    fade = max(0.0, min(1.0, (len - pos) / 882.0));   // ultimi 20 ms
+    dry = crushed * fade * norm * g;
+    send = select2(mode > 0.5, 0.12, 0.35);
+};
+
+// ---------------------------------------------------------------- effetti di synth e voce
+// Ingressi: L, R, mandata riverbero, mandata delay. Uscita: stereo.
+// Riverbero come kitfx; delay come lo sketch: 4 ripetizioni (fb^n) a distanza dTime,
+// scurite da un passa-basso, alternate sinistra/destra 80/20 (la prima a sinistra).
+busfx(revReturn, revT60, dTime, dFb, dCut, l, r, rs, ds) = l + wetL + echoL, r + wetR + echoR
+with {
+    rev = re.zita_rev1_stereo(0, 200, 6000, revT60, revT60, 48000);
+    wetL = (rs, rs) : rev : (_, !) : *(revReturn);
+    wetR = (rs, rs) : rev : (!, _) : *(revReturn);
+    e = ds : lp(2, dCut);
+    tap(n) = e : de.fdelay(262144, n * dTime * ma.SR) : *(pow(dFb, n));
+    odd = tap(1) + tap(3);
+    even = tap(2) + tap(4);
+    echoL = 0.8 * odd + 0.2 * even;
+    echoR = 0.2 * odd + 0.8 * even;
+};
+
+// ---------------------------------------------------------------- master (fine di render() nello sketch)
+// passa-alto 25 Hz -> guadagno d'ingresso -> tanh(drive x) -> guadagno d'uscita -> tetto (taglio netto).
+// Nello sketch il guadagno d'ingresso viene dal pezzo intero (99.9 percentile): qui e' un numero tarato.
+master(inGain, drive, outGain, ceiling) = par(i, 2, hp(2, 25) : *(inGain) : *(drive) : ma.tanh : *(outGain)
+                                          : max(0.0 - ceiling) : min(ceiling));
