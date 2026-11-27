@@ -104,7 +104,8 @@ librerie SFZ).
   Messe in `ferro_e_legno`: batteria che entra crescendo, duck del basso, fade-out. Solo render (la sessione
   aperta in Ardour è quella di prima): da far sentire e rifare con `make song` dopo l'ok.
 - Git: primo commit il 27/11 su `main`, chiesto dall'utente ("commit e push"). Commit e push solo quando lo
-  chiede lui. Remoto: ancora nessuno (vedi sotto).
+  chiede lui. Remoto: `origin` = https://github.com/Madlost87/musicai (pubblico: niente dati personali nei file;
+  le librerie campionate e i render restano fuori da git).
 
 ## Prossimo passo (da qui si riparte)
 
